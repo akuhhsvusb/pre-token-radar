@@ -44,6 +44,24 @@ arithmetic and a five-step farm plan written for its category — a lending
 loop is not a bridge route — with the gas cost of its own chains and a
 working stake sized to its TVL.
 
+## What it can't see
+
+Three honest limits, so nobody over-reads the board:
+
+- The snapshot is frozen on 2026-11-14. A protocol that has grown, shrunk or
+  quietly shipped a token since then is still priced here from that day's
+  record — the board prints the date at the top rather than pretending
+  otherwise.
+- A category median is a blunt instrument for a one-of-a-kind protocol. The
+  shrinkage keeps a two-member category's number sane, but sane is not right;
+  the top of the board is better grounded than the middle, where a different
+  multiple would move a rank by dozens of places.
+- The farm plans are playbooks per category, not word on any protocol's
+  points program — most of these protocols have announced nothing. A plan is
+  written for its category's shape, with the protocol's own chains, fee tier
+  and scale filled in; the detail view now shows the stake, gas and time up
+  front, before the steps.
+
 ## About
 
 This repository is an entry in a [make.fun](https://make.fun) competition:
