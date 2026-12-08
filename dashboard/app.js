@@ -177,6 +177,9 @@ function detail() {
     <div class="kv"><span class="k">Chains</span><span class="v">${r.chains.length}</span></div>
     <div class="kv"><span class="k">Token</span><span class="v">none recorded</span></div>
     <h3>Farm plan</h3>
+    <div class="kv"><span class="k">Working stake</span><span class="v">${esc(r.plan_stake)}</span></div>
+    <div class="kv"><span class="k">Gas</span><span class="v">${esc(r.plan_gas)}</span></div>
+    <div class="kv"><span class="k">Time it takes</span><span class="v">${esc(r.plan_horizon)}</span></div>
     <ol class="plan">${steps}</ol>
   </aside>`;
 }

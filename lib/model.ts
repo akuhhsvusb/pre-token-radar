@@ -56,6 +56,9 @@ export interface RadarRow {
   maturity: number;
   implied_value_usd: number;
   farm_steps: string[];
+  plan_stake: string;
+  plan_gas: string;
+  plan_horizon: string;
 }
 
 export interface LiveRow {
@@ -209,6 +212,30 @@ function stakeFor(tvl: number): string {
   return '$50–250';
 }
 
+/** How long a plan runs, in the same terms its playbook uses. */
+function horizonFor(category: string | null): string {
+  const c = (category ?? '').toLowerCase();
+  if (c.includes('curator') || c.includes('allocator')) return 'one full quarter, checked monthly';
+  if (c.includes('prediction')) return '6–8 weeks of short sessions';
+  if (c.includes('bridge')) return 'a month of round trips, then a two-week hold';
+  if (c.includes('lending') || c.includes('cdp')) return 'about two months, a cycle a fortnight';
+  if (c.includes('deriv') || c.includes('perp') || c.includes('options')) return '6–10 weeks of short sessions';
+  if (c.includes('staking') || c.includes('restaking')) return 'at least 90 days untouched';
+  if (c.includes('yield') || c.includes('farm')) return '8 weeks of weekly harvests';
+  if (c.includes('dex') || c.includes('swap')) return '6–8 weeks of small sessions';
+  return '6–8 weeks of weekly visits';
+}
+
+/**
+ * The plan in short, for the top of the detail view: the steps below carry
+ * their costs one by one, but a reader deciding whether a plan is for them
+ * wants the totals first — what stake it takes, what the gas runs to on this
+ * protocol's chains, and how long they are in for.
+ */
+export function planSummary(p: SnapshotProtocol): { stake: string; gas: string; horizon: string } {
+  return { stake: stakeFor(p.tvl_usd), gas: feeTier(p.chains).swap, horizon: horizonFor(p.category) };
+}
+
 /** A small stable hash of the slug, so phrasing varies by protocol, not by run. */
 function slugHash(slug: string): number {
   let h = 0;
@@ -334,6 +361,7 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
   for (const p of snapshot.protocols) {
     if (!isPreToken(p) || !isLaunchCandidate(p)) continue;
     const v = valueOf(p, snapshot.as_of, peers);
+    const plan = planSummary(p);
     scored.push({
       slug: p.slug,
       name: p.name,
@@ -348,6 +376,9 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
       maturity: Math.round(v.maturity * 1000) / 1000,
       implied_value_usd: v.implied,
       farm_steps: farmSteps(p),
+      plan_stake: plan.stake,
+      plan_gas: plan.gas,
+      plan_horizon: plan.horizon,
     });
   }
   // Rank by implied value; ties fall to TVL, then to the slug, so two runs of
