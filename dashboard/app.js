@@ -128,6 +128,10 @@ function header() {
       <div class="stat"><div class="k">Launch-odds check · AUC</div><div class="v">${D.validation.odds_auc.toFixed(2)}</div></div>
       <div class="stat"><div class="k">Model check · leave-one-out</div><div class="v">${Math.round(D.validation.within_2x * 100)}% within 2×</div></div>
     </div>
+    <p class="accounting">All ${D.scanned} accounted for: <b>${D.rows.length} ranked</b> pre-token ·
+    ${D.set_aside} set aside (wrapped, staked, bridged, exchange and duplicate entries that will never
+    launch their own token) · ${D.scanned - D.rows.length - D.set_aside} already trading, of which the
+    ${D.validation.peers} clean peers price the board. Nothing is silently dropped.</p>
   </header>`;
 }
 
@@ -231,6 +235,8 @@ function detail() {
     <div class="kv"><span class="k">Days tracked, no token</span><span class="v">${r.age_days === null ? '—' : r.age_days}</span></div>
     <div class="kv"><span class="k">Chains</span><span class="v">${r.chains.length}</span></div>
     <div class="kv"><span class="k">Token</span><span class="v">none recorded</span></div>
+    <div class="kv"><span class="k">Rank range (band)</span><span class="v">#${1 + D.rows.filter((x) => x.implied_value_usd > r.implied_high_usd).length}–#${D.rows.filter((x) => x.implied_value_usd >= r.implied_low_usd).length}</span></div>
+    <div class="kv"><span class="k">Farm economics</span><span class="v">EV ${money(r.expected_value_usd)} on a ${esc(r.plan_stake)} stake, ${esc(r.plan_horizon)}</span></div>
     <h3>Verdict</h3>
     <div class="verdict">
       <p><b>Why farm it:</b> ${money(r.implied_value_usd)} if it launches, at ${Math.round(r.launch_odds * 100)}% launch odds
