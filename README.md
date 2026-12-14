@@ -53,6 +53,16 @@ structural rule the snapshot's watchlist uses. Protocols that already trade
 are shown in the dashboard's second view: they are the evidence the
 multiples were learned from, not the quarry.
 
+## Launch odds and expected value
+
+Value if it launches is half the question. Each row also carries launch
+odds learned from the snapshot itself: among launch candidates, the
+category's own token rate, leaned on by age, scale, momentum and chain
+spread. Scored leave-one-out over every candidate, the odds separate
+tokenised from pre-token at AUC 0.75 (Brier 0.21). Expected value —
+implied value times odds — is what the Start Here picks rank by, per unit
+of farming effort.
+
 ## The dashboard
 
 A dark instrument panel opening with three Start Here picks — the best

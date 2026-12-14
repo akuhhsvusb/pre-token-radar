@@ -86,7 +86,7 @@ function topPicks() {
   const gasCost = (r) => r.plan_gas.includes('mainnet') || r.plan_gas.includes('$8') ? 1.8 : 1;
   const confW = { High: 1, Medium: 0.8, Low: 0.55 };
   const scored = D.rows.map((r) => ({
-    r, score: r.implied_value_usd * confW[confidence(r)] / (stakeCost(r) * gasCost(r)),
+    r, score: r.expected_value_usd * confW[confidence(r)] / (stakeCost(r) * gasCost(r)),
   })).sort((a, b) => b.score - a.score);
   const picks = []; const cats = new Set();
   for (const { r } of scored) {
@@ -101,7 +101,7 @@ function picksStrip() {
     <button class="pick" data-slug="${esc(r.slug)}">
       <span class="pick-k">START HERE · #${i + 1} VALUE PER EFFORT</span>
       <span class="pick-name">${esc(r.name)}</span>
-      <span class="pick-meta">${esc(r.category ?? '—')} · ${money(r.implied_value_usd)} implied · confidence ${confidence(r)}</span>
+      <span class="pick-meta">${esc(r.category ?? '—')} · ${money(r.implied_value_usd)} if it launches · ${Math.round(r.launch_odds * 100)}% odds · EV ${money(r.expected_value_usd)}</span>
       <span class="pick-plan">Stake ${esc(r.plan_stake)} · ${esc(r.plan_gas)} · ${esc(r.plan_horizon)}</span>
       <span class="pick-flags">${flags(r).map(([t, c]) => `<em class="${c}">${t}</em>`).join('') || '<em class="good">no red flags</em>'}</span>
     </button>`).join('');
@@ -125,7 +125,7 @@ function header() {
       <div class="stat"><div class="k">Pre-token, ranked</div><div class="v"><em>${D.rows.length}</em></div></div>
       <div class="stat"><div class="k">On the $${Math.round(D.floor_usd / 1e6)}M+ watchlist</div><div class="v">${watchCount}</div></div>
       <div class="stat"><div class="k">Combined implied value</div><div class="v">${money(totalImplied)}</div></div>
-      <div class="stat"><div class="k">All-market peer multiple</div><div class="v">${D.global_multiple.toFixed(2)}× TVL</div></div>
+      <div class="stat"><div class="k">Launch-odds check · AUC</div><div class="v">${D.validation.odds_auc.toFixed(2)}</div></div>
       <div class="stat"><div class="k">Model check · leave-one-out</div><div class="v">${Math.round(D.validation.within_2x * 100)}% within 2×</div></div>
     </div>
   </header>`;
@@ -149,8 +149,8 @@ function controls() {
 
 const COLUMNS = [
   ['rank', '#'], ['name', 'Protocol'], ['category', 'Category'], ['chains', 'Chains'],
-  ['tvl_usd', 'TVL'], ['change_7d', '7d'], ['age_days', 'Age'], ['peer_multiple', 'Peer ×'],
-  ['implied_value_usd', 'Implied value'],
+  ['tvl_usd', 'TVL'], ['change_7d', '7d'], ['age_days', 'Age'], ['launch_odds', 'Launch odds'],
+  ['implied_value_usd', 'Implied value · EV'],
 ];
 
 function board() {
@@ -170,8 +170,8 @@ function board() {
       <td>${money(r.tvl_usd)}</td>
       <td>${pct(r.change_7d)}</td>
       <td class="age">${age(r.age_days)}</td>
-      <td>${r.peer_multiple.toFixed(2)}×</td>
-      <td class="implied">${money(r.implied_value_usd)}<br><span class="sl">${money(r.implied_low_usd)}–${money(r.implied_high_usd)}</span></td>
+      <td>${Math.round(r.launch_odds * 100)}%</td>
+      <td class="implied">${money(r.implied_value_usd)}<br><span class="sl">EV ${money(r.expected_value_usd)} · band ${money(r.implied_low_usd)}–${money(r.implied_high_usd)}</span></td>
     </tr>`).join('');
   return `
   <div class="board-wrap">
@@ -233,7 +233,8 @@ function detail() {
     <div class="kv"><span class="k">Token</span><span class="v">none recorded</span></div>
     <h3>Verdict</h3>
     <div class="verdict">
-      <p><b>Why farm it:</b> ${money(r.implied_value_usd)} implied from ${money(r.tvl_usd)} TVL at a
+      <p><b>Why farm it:</b> ${money(r.implied_value_usd)} if it launches, at ${Math.round(r.launch_odds * 100)}% launch odds
+      (expected value ${money(r.expected_value_usd)}), from ${money(r.tvl_usd)} TVL at a
       ${r.peer_multiple.toFixed(2)}× ${esc(r.category ?? 'all-market')} multiple, confidence
       <b>${confidence(r)}</b> (${r.peer_count} trading peers, band ${money(r.implied_low_usd)}–${money(r.implied_high_usd)}).
       ${r.change_7d !== null && r.change_7d > 0 ? `TVL is growing (${r.change_7d.toFixed(1)}% in 7 days) — demand is arriving before any token does.` : r.change_7d !== null && r.change_7d < -5 ? `TVL is sliding (${r.change_7d.toFixed(1)}% in 7 days) — size the stake for a shrinking protocol.` : 'TVL is broadly flat this week — neither a rush nor a warning.'}</p>
@@ -274,6 +275,12 @@ function method() {
     estimates tracks the ranking of real market caps at ${D.validation.rank_correlation.toFixed(2)}.
     That is the honest error bar on every number above — which is why each row carries a low–high
     band from its own category's scatter, not a single confident figure.</p>
+    <p><b>Launch odds.</b> Value if it launches is half the question. Each row also carries the odds it
+    launches at all, learned from the snapshot itself: among launch candidates, the category's own token
+    rate, leaned on by age, scale, momentum and chain spread. Scored leave-one-out over every candidate,
+    the odds separate tokenised from pre-token at AUC ${D.validation.odds_auc.toFixed(2)} (Brier
+    ${D.validation.odds_brier.toFixed(2)}). Expected value — implied value times odds — is what the
+    Start Here picks rank by, per unit of farming effort.</p>
     <p>Farm plans are written per category — a lending loop is not a bridge route — with the gas cost of
     the protocol's own chains and a working stake sized to its TVL. An implied value is this board's
     claim from the snapshot's figures, not a prediction that a token will be issued.</p>

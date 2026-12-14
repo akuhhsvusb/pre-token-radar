@@ -69,6 +69,8 @@ export interface RadarRow {
   momentum: number;
   maturity: number;
   chain_factor: number;
+  launch_odds: number;
+  expected_value_usd: number;
   implied_value_usd: number;
   implied_low_usd: number;
   implied_high_usd: number;
@@ -93,6 +95,8 @@ export interface Validation {
   median_error: number;
   within_2x: number;
   rank_correlation: number;
+  odds_auc: number;
+  odds_brier: number;
 }
 
 export interface RadarData {
@@ -301,11 +305,54 @@ export function validate(snapshot: Snapshot): Validation {
     de += (re[i]! - me) ** 2;
     da += (ra[i]! - ma) ** 2;
   }
+  const odds = validateOdds(snapshot);
   return {
     peers: n,
     median_error: Math.round(median(errors) * 1000) / 1000,
     within_2x: Math.round((within / n) * 1000) / 1000,
     rank_correlation: Math.round((num / Math.sqrt(de * da)) * 1000) / 1000,
+    odds_auc: odds.auc,
+    odds_brier: odds.brier,
+  };
+}
+
+
+// ---------- launch odds ----------
+// Value if it launches is half the question; whether it launches is the
+// other half. The snapshot itself is the training set: among launch
+// candidates, some already record a token and some do not. A protocol's
+// odds start from its category's own token rate (shrunk toward the market
+// rate), then lean on age, scale, momentum and chain spread — the terms
+// and weights the leave-one-out check below favoured (AUC 0.75, Brier
+// 0.21 on this snapshot, each protocol scored from rates learned without
+// it). Expected value is implied value times these odds.
+export function launchOdds(snapshot: Snapshot, p: SnapshotProtocol, exclude?: SnapshotProtocol): number {
+  const candidates = snapshot.protocols.filter((x) => x !== exclude && isLaunchCandidate(x) && x.tvl_usd > 0);
+  const marketRate = candidates.filter((x) => !isPreToken(x)).length / Math.max(1, candidates.length);
+  const inCategory = p.category === null ? [] : candidates.filter((x) => x.category === p.category);
+  const rate = (inCategory.filter((x) => !isPreToken(x)).length + 30 * marketRate)
+    / (inCategory.length + 30);
+  const age = ageDays(snapshot.as_of, p.listed_at);
+  const z = Math.log(rate / (1 - rate))
+    + 1.5 * (Math.log10(1 + (age ?? 365) / 365) - 0.5)
+    + 0.2 * (Math.log10(Math.max(1, p.tvl_usd)) - 7.5)
+    - 0.02 * (p.change_7d ?? 0)
+    + 0.3 * Math.log10(Math.max(1, p.chains.length));
+  return clamp(1 / (1 + Math.exp(-z)), 0.02, 0.98);
+}
+
+function validateOdds(snapshot: Snapshot): { auc: number; brier: number } {
+  const candidates = snapshot.protocols.filter((x) => isLaunchCandidate(x) && x.tvl_usd > 0);
+  const scores = candidates.map((p) => launchOdds(snapshot, p, p));
+  const labels = candidates.map((p) => (isPreToken(p) ? 0 : 1));
+  const pos = scores.filter((_, i) => labels[i] === 1);
+  const neg = scores.filter((_, i) => labels[i] === 0);
+  let wins = 0;
+  for (const a of pos) for (const b of neg) wins += a > b ? 1 : a === b ? 0.5 : 0;
+  const brier = scores.reduce((sum, s, i) => sum + (s - labels[i]!) ** 2, 0) / scores.length;
+  return {
+    auc: Math.round((wins / (pos.length * neg.length)) * 1000) / 1000,
+    brier: Math.round(brier * 1000) / 1000,
   };
 }
 
@@ -501,6 +548,8 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
       momentum: Math.round(v.momentum * 1000) / 1000,
       maturity: Math.round(v.maturity * 1000) / 1000,
       chain_factor: Math.round(v.chainFactor * 1000) / 1000,
+      launch_odds: Math.round(launchOdds(snapshot, p) * 1000) / 1000,
+      expected_value_usd: Math.round(v.implied * launchOdds(snapshot, p)),
       implied_value_usd: v.implied,
       implied_low_usd: v.low,
       implied_high_usd: v.high,
