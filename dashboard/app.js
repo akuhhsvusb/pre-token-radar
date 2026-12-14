@@ -60,6 +60,54 @@ function filtered() {
   return rows;
 }
 
+
+// Confidence and risk, read off the row's own evidence: how many trading
+// peers priced it, how wide its band is, and which way its TVL is moving.
+function flags(r) {
+  const f = [];
+  if (r.peer_count <= 2) f.push(['thin peers', 'warn']);
+  if (r.change_7d !== null && r.change_7d < -5) f.push(['TVL sliding', 'warn']);
+  if (r.change_7d !== null && r.change_7d > 5) f.push(['TVL surging', 'good']);
+  if (r.age_days !== null && r.age_days > 1095) f.push(['3y+ tokenless', 'warn']);
+  if (r.chains.length >= 8) f.push(['spread thin', 'warn']);
+  return f;
+}
+function confidence(r) {
+  const band = Math.log(r.implied_high_usd / r.implied_low_usd);
+  const score = Math.min(1, r.peer_count / 12) * 0.6 + Math.max(0, 1 - band / 3.2) * 0.4;
+  return score >= 0.62 ? 'High' : score >= 0.42 ? 'Medium' : 'Low';
+}
+// Start here: the three farms with the best value per unit of effort —
+// implied value weighted by confidence, discounted for an expensive stake
+// and mainnet gas. One per category, so the picks are not three of a kind.
+function topPicks() {
+  const stakeCost = (r) => r.plan_stake.includes('2,000') ? 3 : r.plan_stake.includes('1,000') ? 2.2
+    : r.plan_stake.includes('500') ? 1.6 : 1.2;
+  const gasCost = (r) => r.plan_gas.includes('mainnet') || r.plan_gas.includes('$8') ? 1.8 : 1;
+  const confW = { High: 1, Medium: 0.8, Low: 0.55 };
+  const scored = D.rows.map((r) => ({
+    r, score: r.implied_value_usd * confW[confidence(r)] / (stakeCost(r) * gasCost(r)),
+  })).sort((a, b) => b.score - a.score);
+  const picks = []; const cats = new Set();
+  for (const { r } of scored) {
+    if (cats.has(r.category)) continue;
+    cats.add(r.category); picks.push(r);
+    if (picks.length === 3) break;
+  }
+  return picks;
+}
+function picksStrip() {
+  const cards = topPicks().map((r, i) => `
+    <button class="pick" data-slug="${esc(r.slug)}">
+      <span class="pick-k">START HERE · #${i + 1} VALUE PER EFFORT</span>
+      <span class="pick-name">${esc(r.name)}</span>
+      <span class="pick-meta">${esc(r.category ?? '—')} · ${money(r.implied_value_usd)} implied · confidence ${confidence(r)}</span>
+      <span class="pick-plan">Stake ${esc(r.plan_stake)} · ${esc(r.plan_gas)} · ${esc(r.plan_horizon)}</span>
+      <span class="pick-flags">${flags(r).map(([t, c]) => `<em class="${c}">${t}</em>`).join('') || '<em class="good">no red flags</em>'}</span>
+    </button>`).join('');
+  return `<section class="picks">${cards}</section>`;
+}
+
 function header() {
   const totalImplied = D.rows.reduce((s, r) => s + r.implied_value_usd, 0);
   const watchCount = D.rows.filter((r) => r.watchlist).length;
@@ -68,7 +116,7 @@ function header() {
     <h1><span class="dot">◉</span> PRE-TOKEN RADAR</h1>
     <p class="sub">Every protocol in the snapshot that <b>records no token</b>, ranked by what a launch
     would be worth if its record stayed as it is — TVL priced at its category's own trading multiple
-    with diminishing scale, adjusted for seven-day momentum and for how long it has run tokenless.
+    with diminishing scale, adjusted for chain spread, seven-day momentum and how long it has run tokenless.
     The model is checked leave-one-out against the snapshot's own trading protocols before the board
     is written. Click a row for the arithmetic, its uncertainty band and the farm plan.
     Snapshot of ${esc(D.as_of)}.</p>
@@ -116,7 +164,7 @@ function board() {
   const tr = shown.map((r, i) => `
     <tr data-slug="${esc(r.slug)}" class="${state.open === r.slug ? 'sel' : ''}">
       <td>${i + 1}</td>
-      <td class="name"><span class="nm">${esc(r.name)}</span>${r.watchlist ? '<span class="watch">WATCHLIST</span>' : ''}<br><span class="sl">${esc(r.slug)}</span></td>
+      <td class="name"><span class="nm">${esc(r.name)}</span>${r.watchlist ? '<span class="watch">WATCHLIST</span>' : ''}<br><span class="sl">${esc(r.slug)}</span>${flags(r).length ? `<br><span class="rowflags">${flags(r).map(([t, c]) => `<em class="${c}">${t}</em>`).join('')}</span>` : ''}</td>
       <td class="cat">${esc(r.category ?? '—')}</td>
       <td class="chains">${esc(r.chains.slice(0, 3).join(' · '))}${r.chains.length > 3 ? ` +${r.chains.length - 3}` : ''}</td>
       <td>${money(r.tvl_usd)}</td>
@@ -168,9 +216,10 @@ function detail() {
     <div class="slug">${esc(r.slug)} · ${esc(r.category ?? 'uncategorised')} · ${esc(r.chains.join(', '))}</div>
     <h3>Why this value</h3>
     <div class="formula">
-      TVL ${money(r.tvl_usd)}, scaled at diminishing returns (TVL<sup>0.85</sup>)<br>
+      TVL ${money(r.tvl_usd)}, scaled at diminishing returns (TVL<sup>0.7</sup>)<br>
       × ${r.peer_multiple.toFixed(2)} peer multiple (${esc(r.category ?? 'all-market')}, learned from ${r.peer_count} trading peer${r.peer_count === 1 ? '' : 's'})<br>
       × ${r.momentum.toFixed(2)} momentum (7d ${r.change_7d === null ? 'unreported' : `${r.change_7d > 0 ? '+' : ''}${r.change_7d.toFixed(1)}%`})<br>
+      × ${r.chain_factor.toFixed(2)} chain spread (${r.chains.length} chain${r.chains.length === 1 ? '' : 's'} — bridged TVL is partly the same capital)<br>
       × ${r.maturity.toFixed(2)} maturity (${r.age_days === null ? 'untracked age' : `${r.age_days} days tokenless`})<br>
       = <span class="tot">${money(r.implied_value_usd)} implied</span><br>
       <span class="sl">band ${money(r.implied_low_usd)}–${money(r.implied_high_usd)}, from how widely this category's own peers scatter</span>
@@ -182,6 +231,15 @@ function detail() {
     <div class="kv"><span class="k">Days tracked, no token</span><span class="v">${r.age_days === null ? '—' : r.age_days}</span></div>
     <div class="kv"><span class="k">Chains</span><span class="v">${r.chains.length}</span></div>
     <div class="kv"><span class="k">Token</span><span class="v">none recorded</span></div>
+    <h3>Verdict</h3>
+    <div class="verdict">
+      <p><b>Why farm it:</b> ${money(r.implied_value_usd)} implied from ${money(r.tvl_usd)} TVL at a
+      ${r.peer_multiple.toFixed(2)}× ${esc(r.category ?? 'all-market')} multiple, confidence
+      <b>${confidence(r)}</b> (${r.peer_count} trading peers, band ${money(r.implied_low_usd)}–${money(r.implied_high_usd)}).
+      ${r.change_7d !== null && r.change_7d > 0 ? `TVL is growing (${r.change_7d.toFixed(1)}% in 7 days) — demand is arriving before any token does.` : r.change_7d !== null && r.change_7d < -5 ? `TVL is sliding (${r.change_7d.toFixed(1)}% in 7 days) — size the stake for a shrinking protocol.` : 'TVL is broadly flat this week — neither a rush nor a warning.'}</p>
+      <p><b>What could go wrong:</b> ${flags(r).length ? flags(r).map(([t]) => t).join(', ') + ' — ' : ''}the snapshot records no token, which is not proof none exists,
+      and no farm plan can promise a launch. Cap the stake at ${esc(r.plan_stake)} and stop if TVL halves.</p>
+    </div>
     <h3>Farm plan</h3>
     <div class="kv"><span class="k">Working stake</span><span class="v">${esc(r.plan_stake)}</span></div>
     <div class="kv"><span class="k">Gas</span><span class="v">${esc(r.plan_gas)}</span></div>
@@ -195,11 +253,13 @@ function method() {
   <section class="method">
     <h2>HOW THE RADAR PRICES A LAUNCH THAT HAS NOT HAPPENED</h2>
     <p>A protocol's implied value is its TVL priced the way its own category already trades:
-    <code>implied = TVL<sup>0.85</sup> × peer multiple × momentum × maturity</code>. The peer multiple is the
+    <code>implied = TVL<sup>0.7</sup> × peer multiple × chain spread × momentum × maturity</code>. The peer multiple is the
     geometric-mean market-cap-to-TVL of the snapshot's tokenised protocols in the same category — ratios
     scatter multiplicatively, so the centre is read in log space — shrunk toward the all-market figure
-    (<code>${D.global_multiple.toFixed(2)}×</code>) when a category has few peers to learn from. The 0.85 exponent is
-    diminishing scale: the market does not pay a billion-TVL protocol ten times a hundred-million one.
+    (<code>${D.global_multiple.toFixed(2)}×</code>) when a category has few peers to learn from. The 0.7 exponent is
+    diminishing scale: the market does not pay a billion-TVL protocol ten times a hundred-million one,
+    and TVL spread over many chains is discounted — it is partly the same capital bridged around,
+    which the trading peers price at a discount the leave-one-out check measures.
     Momentum leans on the seven-day TVL change; maturity tapers for protocols tracked tokenless for
     years, which have passed launch windows a younger protocol has not. Nothing is priced from a list
     of names. Protocols whose token already trades are kept off the board and shown under
@@ -226,7 +286,7 @@ function method() {
 }
 
 function render() {
-  main.innerHTML = header() + controls() + (state.view === 'radar' ? board() : liveBoard()) + method() + detail();
+  main.innerHTML = header() + (state.view === 'radar' ? picksStrip() : '') + controls() + (state.view === 'radar' ? board() : liveBoard()) + method() + detail();
   main.setAttribute('aria-busy', 'false');
   wire();
 }
@@ -248,7 +308,7 @@ function wire() {
     if (state.sort === k) state.dir *= -1; else { state.sort = k; state.dir = -1; }
     refreshBoard();
   }));
-  document.querySelectorAll('tbody tr[data-slug]').forEach((tr) => tr.addEventListener('click', () => {
+  document.querySelectorAll('tbody tr[data-slug], .pick').forEach((tr) => tr.addEventListener('click', () => {
     if (tr.dataset.slug) { state.open = tr.dataset.slug; render(); }
   }));
   const close = document.getElementById('close');

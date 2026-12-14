@@ -68,6 +68,7 @@ export interface RadarRow {
   peer_count: number;
   momentum: number;
   maturity: number;
+  chain_factor: number;
   implied_value_usd: number;
   implied_low_usd: number;
   implied_high_usd: number;
@@ -219,7 +220,7 @@ export function peerMultiples(snapshot: Snapshot, exclude?: SnapshotProtocol): P
   const spreadByCategory = new Map<string, number>();
   for (const [category, ratios] of ratiosByCategory) {
     const n = ratios.length;
-    const shrunk = (n * geomean(ratios) + 8 * global) / (n + 8);
+    const shrunk = Math.exp((n * Math.log(geomean(ratios)) + 16 * Math.log(global)) / (n + 16));
     byCategory.set(category, clamp(shrunk, 0.05, 20));
     countByCategory.set(category, n);
     spreadByCategory.set(category, logSpread(ratios));
@@ -237,7 +238,7 @@ export function valueOf(
   peers: Peers,
 ): {
   implied: number; low: number; high: number; peerMultiple: number;
-  peerCount: number; momentum: number; maturity: number; age: number | null;
+  peerCount: number; momentum: number; maturity: number; chainFactor: number; age: number | null;
 } {
   const inCategory = p.category !== null && peers.byCategory.has(p.category);
   const peerMultiple = inCategory ? peers.byCategory.get(p.category!)! : peers.global;
@@ -250,14 +251,18 @@ export function valueOf(
   // that launch windows have repeatedly passed it by. The leave-one-out
   // check on trading peers favoured this shape over a survival premium.
   const age = ageDays(asOf, p.listed_at);
-  const maturity = age === null ? 0.95 : clamp(1.08 - 0.12 * Math.log10(1 + age / 45), 0.8, 1.5);
+  const maturity = age === null ? 0.95 : clamp(1.08 - 0.16 * Math.log10(1 + age / 45), 0.8, 1.5);
   // Diminishing scale: value grows with TVL to the 0.85 power around a
   // $100M pivot, the slope the trading peers themselves trace.
-  const scaledTvl = 1e8 * Math.pow(p.tvl_usd / 1e8, 0.85);
-  const implied = Math.max(100_000, Math.round(scaledTvl * peerMultiple * momentum * maturity));
+  const scaledTvl = 1e8 * Math.pow(p.tvl_usd / 1e8, 0.7);
+  // Chain spread: TVL counted on many chains is partly the same capital
+  // bridged around, and the trading peers price it at a discount — the
+  // leave-one-out check favoured this term clearly over ignoring it.
+  const chainFactor = clamp(1 - 0.3 * Math.log10(Math.max(1, p.chains.length)), 0.55, 1);
+  const implied = Math.max(100_000, Math.round(scaledTvl * peerMultiple * momentum * maturity * chainFactor));
   const low = Math.max(50_000, Math.round(implied * Math.exp(-spread)));
   const high = Math.round(implied * Math.exp(spread));
-  return { implied, low, high, peerMultiple, peerCount, momentum, maturity, age };
+  return { implied, low, high, peerMultiple, peerCount, momentum, maturity, chainFactor, age };
 }
 
 /**
@@ -495,6 +500,7 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
       peer_count: v.peerCount,
       momentum: Math.round(v.momentum * 1000) / 1000,
       maturity: Math.round(v.maturity * 1000) / 1000,
+      chain_factor: Math.round(v.chainFactor * 1000) / 1000,
       implied_value_usd: v.implied,
       implied_low_usd: v.low,
       implied_high_usd: v.high,

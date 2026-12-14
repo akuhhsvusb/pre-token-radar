@@ -25,23 +25,27 @@ derived from the snapshot at run time.
   the all-market figure when a category has few peers to learn from. The
   set-aside categories (bridges, exchanges, wrapped and staked products) are
   left out of the peer set: their tokens price something other than a launch.
-- **Diminishing scale.** Value grows with TVL to the 0.85 power around a
+- **Diminishing scale.** Value grows with TVL to the 0.7 power around a
   $100M pivot — the market does not pay a billion-TVL protocol ten times a
   hundred-million one.
+- **Chain spread.** TVL counted on many chains is partly the same capital
+  bridged around; trading peers price that at a discount, so the model
+  applies one, growing with the log of the chain count.
 - **Momentum.** A factor from the seven-day TVL change, leaning between
   0.55 and 1.9 — growth is evidence of demand, a slide is evidence against.
 - **Maturity.** A log-scaled factor from how long the protocol has been
   tracked without issuing, tapering for the very old: years tokenless means
   launch windows have repeatedly passed it by.
 
-`implied = TVL^0.85 × peer multiple × momentum × maturity`, with a low–high
+`implied = TVL^0.7 × peer multiple × chain spread × momentum × maturity`, with a low–high
 band from how widely the category's own peers scatter. The parameters were
 chosen by a leave-one-out check the program itself runs before writing the
 board: each trading peer is priced as if pre-token, from multiples learned
-without it. On this snapshot the typical estimate lands within 88% of the
-real market cap, 31% land within a factor of two, and the estimate ranking
-tracks the real ranking at 0.33 — better on every measure than the earlier
-median-multiple, linear-TVL version (93%, 25%, 0.30). Before ranking, the
+without it. On this snapshot the typical estimate lands within 83% of the
+real market cap, 38% land within a factor of two, and the estimate ranking
+tracks the real ranking at 0.35 — better on every measure than the earlier
+median-multiple, linear-TVL version (93%, 25%, 0.30) and the version before
+this one (88%, 31%, 0.33). Before ranking, the
 board sets aside the protocols that record no token but are not launch
 candidates — wrapped, staked and bridged products of tokens that already
 trade, bridge and exchange entries, version-marked duplicates — by the same
@@ -51,11 +55,14 @@ multiples were learned from, not the quarry.
 
 ## The dashboard
 
-A dark instrument panel: sortable and filterable board (search, category,
-chain, watchlist-only), a detail drawer per protocol showing the value's
-arithmetic and a five-step farm plan written for its category — a lending
-loop is not a bridge route — with the gas cost of its own chains and a
-working stake sized to its TVL.
+A dark instrument panel opening with three Start Here picks — the best
+value per unit of farming effort, one per category, each with its confidence
+and red flags — then a sortable and filterable board (search, category,
+chain, watchlist-only) whose rows carry risk flags (thin peers, TVL sliding,
+spread thin), and a detail drawer per protocol showing the value's
+arithmetic, a verdict (why farm it, what could go wrong) and a five-step
+farm plan written for its category — a lending loop is not a bridge route —
+with the gas cost of its own chains and a working stake sized to its TVL.
 
 ## What it can't see
 
