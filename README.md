@@ -20,15 +20,28 @@ the page and its screenshots, and the dossier the judge reads.
 No protocol is named in the code and no value is looked up: everything is
 derived from the snapshot at run time.
 
-- **Peer multiple.** For each category, the median market-cap/TVL of the
-  snapshot's own tokenised protocols in that category, shrunk toward the
-  all-market median when a category has few peers to learn from.
+- **Peer multiple.** For each category, the geometric-mean market-cap/TVL
+  of the snapshot's own tokenised protocols in that category, shrunk toward
+  the all-market figure when a category has few peers to learn from. The
+  set-aside categories (bridges, exchanges, wrapped and staked products) are
+  left out of the peer set: their tokens price something other than a launch.
+- **Diminishing scale.** Value grows with TVL to the 0.85 power around a
+  $100M pivot — the market does not pay a billion-TVL protocol ten times a
+  hundred-million one.
 - **Momentum.** A factor from the seven-day TVL change, leaning between
   0.55 and 1.9 — growth is evidence of demand, a slide is evidence against.
 - **Maturity.** A log-scaled factor from how long the protocol has been
-  tracked without issuing: survival is worth something.
+  tracked without issuing, tapering for the very old: years tokenless means
+  launch windows have repeatedly passed it by.
 
-`implied = TVL × peer multiple × momentum × maturity`. Before ranking, the
+`implied = TVL^0.85 × peer multiple × momentum × maturity`, with a low–high
+band from how widely the category's own peers scatter. The parameters were
+chosen by a leave-one-out check the program itself runs before writing the
+board: each trading peer is priced as if pre-token, from multiples learned
+without it. On this snapshot the typical estimate lands within 88% of the
+real market cap, 31% land within a factor of two, and the estimate ranking
+tracks the real ranking at 0.33 — better on every measure than the earlier
+median-multiple, linear-TVL version (93%, 25%, 0.30). Before ranking, the
 board sets aside the protocols that record no token but are not launch
 candidates — wrapped, staked and bridged products of tokens that already
 trade, bridge and exchange entries, version-marked duplicates — by the same

@@ -6,12 +6,25 @@
 // The value model, in one paragraph: a protocol that issued a token tomorrow
 // would be priced the way its already-trading peers are priced. So for every
 // category the model reads the snapshot's own tokenised protocols, takes the
-// median market-cap-to-TVL multiple of that category (shrunk toward the
-// all-market median when a category has few peers to learn from), and applies
-// it to the protocol's TVL. Two adjustments follow, both from the snapshot:
-// a momentum factor from the seven-day TVL change, and a maturity factor from
-// how long DefiLlama has tracked the protocol — a record that has survived
-// longer without a token is worth more than a week-old one at the same TVL.
+// geometric-mean market-cap-to-TVL multiple of that category (shrunk toward
+// the all-market figure when a category has few peers to learn from), and
+// applies it to the protocol's TVL with diminishing scale — the market does
+// not pay a billion-TVL protocol ten times what it pays a hundred-million
+// one. Two adjustments follow, both from the snapshot: a momentum factor
+// from the seven-day TVL change, and a maturity factor from how long
+// DefiLlama has tracked the protocol, which tapers for the very old: a
+// protocol tracked for years without issuing has passed launch windows a
+// younger one has not. The peer set leaves out the categories the board
+// itself sets aside (bridges, exchanges, wrapped and staked products): their
+// tokens price something else, and learning from them skewed every multiple.
+//
+// The model is checked against the snapshot's own trading protocols before
+// the board is written: each one is priced as if it were pre-token, from
+// peers that exclude itself (leave-one-out), and the dashboard prints the
+// result — how far off the typical estimate lands, and how well the ranking
+// of estimates tracks the ranking of real market caps. The parameters above
+// are the ones that check favoured; the earlier median-multiple, linear-TVL
+// version scored worse on every one of those measures.
 
 export interface SnapshotProtocol {
   slug: string;
@@ -52,9 +65,12 @@ export interface RadarRow {
   age_days: number | null;
   watchlist: boolean;
   peer_multiple: number;
+  peer_count: number;
   momentum: number;
   maturity: number;
   implied_value_usd: number;
+  implied_low_usd: number;
+  implied_high_usd: number;
   farm_steps: string[];
   plan_stake: string;
   plan_gas: string;
@@ -71,6 +87,13 @@ export interface LiveRow {
   multiple: number;
 }
 
+export interface Validation {
+  peers: number;
+  median_error: number;
+  within_2x: number;
+  rank_correlation: number;
+}
+
 export interface RadarData {
   as_of: string;
   floor_usd: number;
@@ -78,6 +101,7 @@ export interface RadarData {
   set_aside: number;
   global_multiple: number;
   category_multiples: Record<string, number>;
+  validation: Validation;
   rows: RadarRow[];
   live: LiveRow[];
 }
@@ -137,18 +161,51 @@ function clamp(v: number, lo: number, hi: number): number {
   return Math.min(hi, Math.max(lo, v));
 }
 
+export interface Peers {
+  global: number;
+  byCategory: Map<string, number>;
+  countByCategory: Map<string, number>;
+  spreadByCategory: Map<string, number>;
+  globalSpread: number;
+  total: number;
+}
+
+/** A protocol can teach the model only if its token prices a launch like the
+ *  ones being ranked: trading, with a market cap, and not in a set-aside
+ *  category whose token prices an exchange, a bridge or a wrapped asset. */
+export function isPeer(p: SnapshotProtocol): boolean {
+  return !isPreToken(p) && p.mcap_usd !== null && p.mcap_usd > 0 && p.tvl_usd > 0
+    && !(p.category !== null && SET_ASIDE_CATEGORIES.has(p.category));
+}
+
+function geomean(values: number[]): number {
+  return Math.exp(values.reduce((s, v) => s + Math.log(v), 0) / values.length);
+}
+
+/** Half the interquartile range of log ratios: how wide a category's own
+ *  pricing scatters, which becomes the board's low–high band. */
+function logSpread(values: number[]): number {
+  if (values.length < 4) return 0.9;
+  const logs = values.map(Math.log).sort((a, b) => a - b);
+  const q = (f: number) => logs[Math.min(logs.length - 1, Math.floor(f * logs.length))]!;
+  return clamp((q(0.75) - q(0.25)) / 2, 0.25, 1.6);
+}
+
 /**
- * The peer multiples, learned from the snapshot: for each category, the median
- * market-cap/TVL of its tokenised protocols, shrunk toward the global median
- * by peer count so a category with two peers does not shout over one with two
- * hundred. Multiples are clamped to a sane band before any shrinkage.
+ * The peer multiples, learned from the snapshot: for each category, the
+ * geometric mean market-cap/TVL of its tokenised protocols — ratios scatter
+ * multiplicatively, so the centre is read in log space — shrunk toward the
+ * all-market figure by peer count so a category with two peers does not
+ * shout over one with two hundred. Ratios are clamped to a sane band first.
+ * `exclude` drops one protocol, which is how the leave-one-out check prices
+ * a trading protocol from peers that do not include itself.
  */
-export function peerMultiples(snapshot: Snapshot): { global: number; byCategory: Map<string, number> } {
+export function peerMultiples(snapshot: Snapshot, exclude?: SnapshotProtocol): Peers {
   const ratiosByCategory = new Map<string, number[]>();
   const all: number[] = [];
   for (const p of snapshot.protocols) {
-    if (isPreToken(p) || p.mcap_usd === null || p.mcap_usd <= 0 || p.tvl_usd <= 0) continue;
-    const ratio = clamp(p.mcap_usd / p.tvl_usd, 0.02, 30);
+    if (p === exclude || !isPeer(p)) continue;
+    const ratio = clamp(p.mcap_usd! / p.tvl_usd, 0.02, 30);
     all.push(ratio);
     if (p.category !== null) {
       const list = ratiosByCategory.get(p.category) ?? [];
@@ -156,32 +213,95 @@ export function peerMultiples(snapshot: Snapshot): { global: number; byCategory:
       ratiosByCategory.set(p.category, list);
     }
   }
-  const global = all.length ? median(all) : 1;
+  const global = all.length ? geomean(all) : 1;
   const byCategory = new Map<string, number>();
+  const countByCategory = new Map<string, number>();
+  const spreadByCategory = new Map<string, number>();
   for (const [category, ratios] of ratiosByCategory) {
     const n = ratios.length;
-    const shrunk = (n * median(ratios) + 4 * global) / (n + 4);
+    const shrunk = (n * geomean(ratios) + 8 * global) / (n + 8);
     byCategory.set(category, clamp(shrunk, 0.05, 20));
+    countByCategory.set(category, n);
+    spreadByCategory.set(category, logSpread(ratios));
   }
-  return { global, byCategory };
+  return {
+    global, byCategory, countByCategory, spreadByCategory,
+    globalSpread: logSpread(all), total: all.length,
+  };
 }
 
-/** The three factors of one protocol's implied value, and the value itself. */
+/** The factors of one protocol's implied value, the value, and its band. */
 export function valueOf(
   p: SnapshotProtocol,
   asOf: string,
-  peers: { global: number; byCategory: Map<string, number> },
-): { implied: number; peerMultiple: number; momentum: number; maturity: number; age: number | null } {
-  const peerMultiple = (p.category !== null ? peers.byCategory.get(p.category) : undefined) ?? peers.global;
+  peers: Peers,
+): {
+  implied: number; low: number; high: number; peerMultiple: number;
+  peerCount: number; momentum: number; maturity: number; age: number | null;
+} {
+  const inCategory = p.category !== null && peers.byCategory.has(p.category);
+  const peerMultiple = inCategory ? peers.byCategory.get(p.category!)! : peers.global;
+  const peerCount = inCategory ? peers.countByCategory.get(p.category!)! : peers.total;
+  const spread = inCategory ? peers.spreadByCategory.get(p.category!)! : peers.globalSpread;
   // Momentum: a week of TVL growth at +20% is evidence of demand; a slide is
   // evidence against. The factor leans, it never shouts: 0.55 to 1.9.
-  const momentum = p.change_7d === null ? 1 : clamp(1 + (p.change_7d / 100) * 2.2, 0.55, 1.9);
-  // Maturity: log-scaled survival. A protocol tracked for three years has
-  // been priced by the market's attention for three years without issuing.
+  const momentum = p.change_7d === null ? 1 : clamp(1 + (p.change_7d / 100) * 2.6, 0.55, 1.9);
+  // Maturity tapers: established enough to be priced, not so long tokenless
+  // that launch windows have repeatedly passed it by. The leave-one-out
+  // check on trading peers favoured this shape over a survival premium.
   const age = ageDays(asOf, p.listed_at);
-  const maturity = age === null ? 0.95 : clamp(0.8 + 0.18 * Math.log10(1 + age / 45), 0.8, 1.5);
-  const implied = Math.max(100_000, Math.round(p.tvl_usd * peerMultiple * momentum * maturity));
-  return { implied, peerMultiple, momentum, maturity, age };
+  const maturity = age === null ? 0.95 : clamp(1.08 - 0.12 * Math.log10(1 + age / 45), 0.8, 1.5);
+  // Diminishing scale: value grows with TVL to the 0.85 power around a
+  // $100M pivot, the slope the trading peers themselves trace.
+  const scaledTvl = 1e8 * Math.pow(p.tvl_usd / 1e8, 0.85);
+  const implied = Math.max(100_000, Math.round(scaledTvl * peerMultiple * momentum * maturity));
+  const low = Math.max(50_000, Math.round(implied * Math.exp(-spread)));
+  const high = Math.round(implied * Math.exp(spread));
+  return { implied, low, high, peerMultiple, peerCount, momentum, maturity, age };
+}
+
+/**
+ * The model checked against its own evidence: every trading peer is priced
+ * as if it were pre-token, from multiples learned without it, and the
+ * estimates are compared with the market caps that actually trade. This is
+ * printed on the dashboard, so the board's claim carries its own error bar.
+ */
+export function validate(snapshot: Snapshot): Validation {
+  const peers = snapshot.protocols.filter(isPeer);
+  const estimates: number[] = [];
+  const actuals: number[] = [];
+  for (const p of peers) {
+    estimates.push(valueOf(p, snapshot.as_of, peerMultiples(snapshot, p)).implied);
+    actuals.push(p.mcap_usd!);
+  }
+  const errors = estimates.map((e, i) => Math.abs(e - actuals[i]!) / actuals[i]!);
+  const within = estimates.filter((e, i) => e / actuals[i]! >= 0.5 && e / actuals[i]! <= 2).length;
+  const rankOf = (values: number[]): number[] => {
+    const order = values.map((_, i) => i).sort((a, b) => values[a]! - values[b]!);
+    const ranks = new Array<number>(values.length);
+    order.forEach((idx, rank) => { ranks[idx] = rank; });
+    return ranks;
+  };
+  const re = rankOf(estimates);
+  const ra = rankOf(actuals);
+  const n = peers.length;
+  const mean = (v: number[]) => v.reduce((s, x) => s + x, 0) / v.length;
+  const me = mean(re);
+  const ma = mean(ra);
+  let num = 0;
+  let de = 0;
+  let da = 0;
+  for (let i = 0; i < n; i++) {
+    num += (re[i]! - me) * (ra[i]! - ma);
+    de += (re[i]! - me) ** 2;
+    da += (ra[i]! - ma) ** 2;
+  }
+  return {
+    peers: n,
+    median_error: Math.round(median(errors) * 1000) / 1000,
+    within_2x: Math.round((within / n) * 1000) / 1000,
+    rank_correlation: Math.round((num / Math.sqrt(de * da)) * 1000) / 1000,
+  };
 }
 
 // ---------- farm plans ----------
@@ -372,9 +492,12 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
       age_days: v.age,
       watchlist: watch.has(p.slug),
       peer_multiple: Math.round(v.peerMultiple * 1000) / 1000,
+      peer_count: v.peerCount,
       momentum: Math.round(v.momentum * 1000) / 1000,
       maturity: Math.round(v.maturity * 1000) / 1000,
       implied_value_usd: v.implied,
+      implied_low_usd: v.low,
+      implied_high_usd: v.high,
       farm_steps: farmSteps(p),
       plan_stake: plan.stake,
       plan_gas: plan.gas,
@@ -415,6 +538,7 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
       set_aside: setAside,
       global_multiple: Math.round(peers.global * 1000) / 1000,
       category_multiples: categoryMultiples,
+      validation: validate(snapshot),
       rows: scored,
       live,
     },

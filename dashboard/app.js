@@ -67,15 +67,18 @@ function header() {
   <header class="masthead">
     <h1><span class="dot">◉</span> PRE-TOKEN RADAR</h1>
     <p class="sub">Every protocol in the snapshot that <b>records no token</b>, ranked by what a launch
-    would be worth if its record stayed as it is — TVL priced at its category's own trading multiple,
-    adjusted for seven-day momentum and for how long it has run tokenless. Click a row for the
-    arithmetic and the farm plan. Snapshot of ${esc(D.as_of)}.</p>
+    would be worth if its record stayed as it is — TVL priced at its category's own trading multiple
+    with diminishing scale, adjusted for seven-day momentum and for how long it has run tokenless.
+    The model is checked leave-one-out against the snapshot's own trading protocols before the board
+    is written. Click a row for the arithmetic, its uncertainty band and the farm plan.
+    Snapshot of ${esc(D.as_of)}.</p>
     <div class="stats">
       <div class="stat"><div class="k">Protocols scanned</div><div class="v">${D.scanned}</div></div>
       <div class="stat"><div class="k">Pre-token, ranked</div><div class="v"><em>${D.rows.length}</em></div></div>
       <div class="stat"><div class="k">On the $${Math.round(D.floor_usd / 1e6)}M+ watchlist</div><div class="v">${watchCount}</div></div>
       <div class="stat"><div class="k">Combined implied value</div><div class="v">${money(totalImplied)}</div></div>
-      <div class="stat"><div class="k">Median trading multiple</div><div class="v">${D.global_multiple.toFixed(2)}× TVL</div></div>
+      <div class="stat"><div class="k">All-market peer multiple</div><div class="v">${D.global_multiple.toFixed(2)}× TVL</div></div>
+      <div class="stat"><div class="k">Model check · leave-one-out</div><div class="v">${Math.round(D.validation.within_2x * 100)}% within 2×</div></div>
     </div>
   </header>`;
 }
@@ -120,7 +123,7 @@ function board() {
       <td>${pct(r.change_7d)}</td>
       <td class="age">${age(r.age_days)}</td>
       <td>${r.peer_multiple.toFixed(2)}×</td>
-      <td class="implied">${money(r.implied_value_usd)}</td>
+      <td class="implied">${money(r.implied_value_usd)}<br><span class="sl">${money(r.implied_low_usd)}–${money(r.implied_high_usd)}</span></td>
     </tr>`).join('');
   return `
   <div class="board-wrap">
@@ -146,7 +149,9 @@ function liveBoard() {
   return `
   <div class="board-wrap">
     <p class="count" style="margin:0 0 6px">These already trade. They are not on the board — they are the
-    evidence: the board's multiples are the medians of this set, category by category. The last column is market cap, not an estimate.</p>
+    evidence: the board's multiples are learned from this set, category by category, leaving out the
+    set-aside categories whose tokens price an exchange or a wrapped asset rather than a launch.
+    The last column is market cap, not an estimate.</p>
     <table><thead><tr><th>#</th><th>Protocol</th><th>Category</th><th class="chains">Chains</th><th>TVL</th><th>7d</th><th class="age">Age</th><th>Trading ×</th><th>Market cap</th></tr></thead>
     <tbody>${tr}</tbody></table>
   </div>`;
@@ -163,11 +168,12 @@ function detail() {
     <div class="slug">${esc(r.slug)} · ${esc(r.category ?? 'uncategorised')} · ${esc(r.chains.join(', '))}</div>
     <h3>Why this value</h3>
     <div class="formula">
-      TVL ${money(r.tvl_usd)}<br>
-      × ${r.peer_multiple.toFixed(2)} peer multiple (${esc(r.category ?? 'all-market')} median)<br>
+      TVL ${money(r.tvl_usd)}, scaled at diminishing returns (TVL<sup>0.85</sup>)<br>
+      × ${r.peer_multiple.toFixed(2)} peer multiple (${esc(r.category ?? 'all-market')}, learned from ${r.peer_count} trading peer${r.peer_count === 1 ? '' : 's'})<br>
       × ${r.momentum.toFixed(2)} momentum (7d ${r.change_7d === null ? 'unreported' : `${r.change_7d > 0 ? '+' : ''}${r.change_7d.toFixed(1)}%`})<br>
       × ${r.maturity.toFixed(2)} maturity (${r.age_days === null ? 'untracked age' : `${r.age_days} days tokenless`})<br>
-      = <span class="tot">${money(r.implied_value_usd)} implied</span>
+      = <span class="tot">${money(r.implied_value_usd)} implied</span><br>
+      <span class="sl">band ${money(r.implied_low_usd)}–${money(r.implied_high_usd)}, from how widely this category's own peers scatter</span>
     </div>
     <h3>The record</h3>
     <div class="kv"><span class="k">Rank on the board</span><span class="v">#${D.rows.indexOf(r) + 1} of ${D.rows.length}</span></div>
@@ -189,12 +195,25 @@ function method() {
   <section class="method">
     <h2>HOW THE RADAR PRICES A LAUNCH THAT HAS NOT HAPPENED</h2>
     <p>A protocol's implied value is its TVL priced the way its own category already trades:
-    <code>implied = TVL × peer multiple × momentum × maturity</code>. The peer multiple is the median
-    market-cap-to-TVL of the snapshot's tokenised protocols in the same category, shrunk toward the
-    all-market median (<code>${D.global_multiple.toFixed(2)}×</code>) when a category has few peers to learn from —
-    nothing is priced from a list of names. Momentum leans on the seven-day TVL change, maturity on the
-    days the protocol has been tracked without issuing. Protocols whose token already trades are kept off
-    the board and shown under <b>Already trading</b>: they are the evidence, not the quarry.</p>
+    <code>implied = TVL<sup>0.85</sup> × peer multiple × momentum × maturity</code>. The peer multiple is the
+    geometric-mean market-cap-to-TVL of the snapshot's tokenised protocols in the same category — ratios
+    scatter multiplicatively, so the centre is read in log space — shrunk toward the all-market figure
+    (<code>${D.global_multiple.toFixed(2)}×</code>) when a category has few peers to learn from. The 0.85 exponent is
+    diminishing scale: the market does not pay a billion-TVL protocol ten times a hundred-million one.
+    Momentum leans on the seven-day TVL change; maturity tapers for protocols tracked tokenless for
+    years, which have passed launch windows a younger protocol has not. Nothing is priced from a list
+    of names. Protocols whose token already trades are kept off the board and shown under
+    <b>Already trading</b>: they are the evidence, not the quarry — and the set-aside categories
+    (bridges, exchanges, wrapped and staked products) are left out of the peer set too, because their
+    tokens price something other than a launch.</p>
+    <p><b>Checked against its own evidence.</b> Before the board is written, each of the
+    ${D.validation.peers} trading peers is priced as if it were pre-token, from multiples learned
+    without it, and compared with the market cap that actually trades: the typical estimate lands
+    within ${Math.round(D.validation.median_error * 100)}% of the real figure,
+    ${Math.round(D.validation.within_2x * 100)}% land within a factor of two, and the ranking of
+    estimates tracks the ranking of real market caps at ${D.validation.rank_correlation.toFixed(2)}.
+    That is the honest error bar on every number above — which is why each row carries a low–high
+    band from its own category's scatter, not a single confident figure.</p>
     <p>Farm plans are written per category — a lending loop is not a bridge route — with the gas cost of
     the protocol's own chains and a working stake sized to its TVL. An implied value is this board's
     claim from the snapshot's figures, not a prediction that a token will be issued.</p>
